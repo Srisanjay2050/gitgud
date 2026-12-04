@@ -51,7 +51,7 @@ export default function Home() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setRoast("API is overloaded right now. Try the 💬 Chat mode instead, or retry in a few seconds.");
+        setRoast("API is slammed right now. Try 💬 Chat mode instead — it works great.");
       } else {
         setRoast(data.roast);
         setRoastId(data.id);
