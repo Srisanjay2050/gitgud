@@ -40,9 +40,10 @@ export default function ChatPage() {
       });
 
       if (!res.ok || !res.body) {
+        const errText = await res.text().catch(() => "unknown");
         setMessages((prev) => {
           const copy = [...prev];
-          copy[copy.length - 1] = { role: "assistant", content: "Something went wrong. Try again." };
+          copy[copy.length - 1] = { role: "assistant", content: `Error: ${errText}` };
           return copy;
         });
         setLoading(false);
