@@ -51,7 +51,7 @@ export default function Home() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setRoast(`Error: ${data.roast}`);
+        setRoast("API is overloaded right now. Try the 💬 Chat mode instead, or retry in a few seconds.");
       } else {
         setRoast(data.roast);
         setRoastId(data.id);
@@ -77,9 +77,17 @@ export default function Home() {
 
   return (
     <main className="min-h-screen bg-[#0a0a0a] text-white p-8" style={{ maxWidth: "720px", margin: "0 auto" }}>
-      <h1 className="text-3xl font-medium mb-1">
-        Git<span className="text-orange-500">Gud</span> 🔥
-      </h1>
+      <div className="flex items-start justify-between mb-1">
+        <h1 className="text-3xl font-medium">
+          Git<span className="text-orange-500">Gud</span> 🔥
+        </h1>
+        <a
+          href="/chat"
+          className="text-xs px-3 py-1.5 border border-zinc-700 rounded-full text-zinc-400 hover:border-orange-500 hover:text-orange-400 transition-all mt-1"
+        >
+          💬 Chat mode
+        </a>
+      </div>
       <p className="text-zinc-500 text-sm mb-8">Paste your code. Get destroyed. Learn something.</p>
 
       <div className="flex gap-2 flex-wrap mb-4">
