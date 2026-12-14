@@ -21,7 +21,6 @@ async function callGroq(prompt: string): Promise<{ roast: string; model: string;
         model,
         messages: [{ role: "user", content: prompt }],
         max_tokens: 700,
-        response_format: { type: "json_object" },
       }),
     });
 
@@ -108,10 +107,11 @@ Return only the JSON object, no markdown, no extra text.`;
 
   const latency = Date.now() - start;
 
-  // Parse structured output
+  // Parse structured output — extract first {...} block from raw text
   let parsed: { roast: string; severity: number; issues: string[]; fix_code: string; verdict: string };
   try {
-    parsed = JSON.parse(result.roast);
+    const match = result.roast.match(/\{[\s\S]*\}/);
+    parsed = JSON.parse(match ? match[0] : result.roast);
   } catch {
     parsed = { roast: result.roast, severity: 5, issues: [], fix_code: "", verdict: "Unknown" };
   }
