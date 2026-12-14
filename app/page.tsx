@@ -3,19 +3,49 @@ import { useState, useEffect } from "react";
 
 const categories = ["DSA", "React", "Node.js", "Python", "General", "CSS"];
 
+type RoastResult = {
+  id?: string;
+  roast: string;
+  severity?: number;
+  issues?: string[];
+  fix_code?: string;
+  verdict?: string;
+};
+
 type RoastRecord = {
   id: string;
   code: string;
   category: string;
   roast: string;
+  severity?: number;
+  verdict?: string;
   created_at: string;
 };
+
+function SeverityBar({ score }: { score: number }) {
+  const color =
+    score <= 3 ? "#22c55e" : score <= 6 ? "#f97316" : "#ef4444";
+  const label =
+    score <= 3 ? "Clean" : score <= 5 ? "Needs Work" : score <= 7 ? "Yikes" : "Disaster";
+  return (
+    <div className="flex items-center gap-3">
+      <div className="flex-1 h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+        <div
+          style={{ width: `${(score / 10) * 100}%`, background: color }}
+          className="h-full rounded-full transition-all duration-700"
+        />
+      </div>
+      <span style={{ color }} className="text-xs font-mono font-bold w-16 text-right">
+        {score}/10 {label}
+      </span>
+    </div>
+  );
+}
 
 export default function Home() {
   const [code, setCode] = useState("");
   const [category, setCategory] = useState("DSA");
-  const [roast, setRoast] = useState("");
-  const [roastId, setRoastId] = useState("");
+  const [result, setResult] = useState<RoastResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [history, setHistory] = useState<RoastRecord[]>([]);
@@ -32,7 +62,7 @@ export default function Home() {
     );
     const { data } = await supabase
       .from("roasts")
-      .select("*")
+      .select("id, code, category, roast, severity, verdict, created_at")
       .order("created_at", { ascending: false })
       .limit(5);
     if (data) setHistory(data);
@@ -41,8 +71,7 @@ export default function Home() {
   const handleRoast = async () => {
     if (!code.trim()) return;
     setLoading(true);
-    setRoast("");
-    setRoastId("");
+    setResult(null);
     try {
       const res = await fetch("/api/roast", {
         method: "POST",
@@ -51,26 +80,27 @@ export default function Home() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setRoast("API is slammed right now. Try 💬 Chat mode instead — it works great.");
+        setResult({ roast: "API is slammed right now. Try 💬 Chat mode instead — it works great." });
       } else {
-        setRoast(data.roast);
-        setRoastId(data.id);
+        setResult(data);
         fetchHistory();
       }
-    } catch (e) {
-      setRoast("Something broke. Ironic.");
+    } catch {
+      setResult({ roast: "Something broke. Ironic." });
     }
     setLoading(false);
   };
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(roast);
+    if (!result) return;
+    navigator.clipboard.writeText(result.roast);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
   const handleShareCopy = () => {
-    navigator.clipboard.writeText(`${window.location.origin}/roast/${roastId}`);
+    if (!result?.id) return;
+    navigator.clipboard.writeText(`${window.location.origin}/roast/${result.id}`);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -81,12 +111,20 @@ export default function Home() {
         <h1 className="text-3xl font-medium">
           Git<span className="text-orange-500">Gud</span> 🔥
         </h1>
-        <a
-          href="/chat"
-          className="text-xs px-3 py-1.5 border border-zinc-700 rounded-full text-zinc-400 hover:border-orange-500 hover:text-orange-400 transition-all mt-1"
-        >
-          💬 Chat mode
-        </a>
+        <div className="flex gap-2 mt-1">
+          <a
+            href="/dashboard"
+            className="text-xs px-3 py-1.5 border border-zinc-700 rounded-full text-zinc-400 hover:border-zinc-500 hover:text-zinc-300 transition-all"
+          >
+            📊 Dashboard
+          </a>
+          <a
+            href="/chat"
+            className="text-xs px-3 py-1.5 border border-zinc-700 rounded-full text-zinc-400 hover:border-orange-500 hover:text-orange-400 transition-all"
+          >
+            💬 Chat mode
+          </a>
+        </div>
       </div>
       <p className="text-zinc-500 text-sm mb-8">Paste your code. Get destroyed. Learn something.</p>
 
@@ -120,12 +158,12 @@ export default function Home() {
         {loading ? "Roasting..." : "Roast My Code 🔥"}
       </button>
 
-      {roast && (
-        <div className="mt-6 bg-[#111] border border-zinc-700 rounded-xl p-5">
-          <div className="flex justify-between items-center mb-3">
+      {result && (
+        <div className="mt-6 bg-[#111] border border-zinc-700 rounded-xl p-5 space-y-4">
+          <div className="flex justify-between items-center">
             <span className="text-orange-500 text-xs uppercase tracking-widest">Senior Dev Verdict</span>
             <div className="flex gap-2">
-              {roastId && (
+              {result.id && (
                 <button
                   onClick={handleShareCopy}
                   className="text-xs text-zinc-500 border border-zinc-700 px-3 py-1 rounded-md hover:border-zinc-500 transition-all"
@@ -141,7 +179,46 @@ export default function Home() {
               </button>
             </div>
           </div>
-          <p className="text-zinc-300 text-sm leading-relaxed whitespace-pre-wrap">{roast}</p>
+
+          {/* Verdict badge + severity bar */}
+          {result.verdict && (
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-white">{result.verdict}</span>
+              {result.severity != null && (
+                <div className="flex-1 ml-4">
+                  <SeverityBar score={result.severity} />
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Main roast */}
+          <p className="text-zinc-300 text-sm leading-relaxed">{result.roast}</p>
+
+          {/* Issues list */}
+          {result.issues && result.issues.length > 0 && (
+            <div>
+              <p className="text-zinc-500 text-xs uppercase tracking-widest mb-2">Issues Found</p>
+              <ul className="space-y-1">
+                {result.issues.map((issue, i) => (
+                  <li key={i} className="flex gap-2 text-sm text-zinc-400">
+                    <span className="text-red-400 mt-0.5">✕</span>
+                    <span>{issue}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Fixed code */}
+          {result.fix_code && result.fix_code.trim() && (
+            <div>
+              <p className="text-zinc-500 text-xs uppercase tracking-widest mb-2">How It Should Look</p>
+              <pre className="bg-[#0a0a0a] border border-zinc-800 rounded-lg p-4 text-xs text-green-400 font-mono overflow-x-auto whitespace-pre-wrap">
+                {result.fix_code}
+              </pre>
+            </div>
+          )}
         </div>
       )}
 
@@ -156,7 +233,10 @@ export default function Home() {
                 className="bg-[#111] border border-zinc-800 rounded-xl p-4 hover:border-zinc-600 transition-all"
               >
                 <div className="flex justify-between items-center mb-2">
-                  <span className="text-orange-500 text-xs">{r.category}</span>
+                  <div className="flex gap-2 items-center">
+                    <span className="text-orange-500 text-xs">{r.category}</span>
+                    {r.verdict && <span className="text-zinc-600 text-xs">· {r.verdict}</span>}
+                  </div>
                   <span className="text-zinc-600 text-xs">{new Date(r.created_at).toLocaleDateString()}</span>
                 </div>
                 <p className="text-zinc-400 text-xs font-mono truncate">{r.code.slice(0, 80)}...</p>
@@ -164,8 +244,7 @@ export default function Home() {
             ))}
           </div>
         </div>
-      )
-      }
-    </main >
+      )}
+    </main>
   );
 }

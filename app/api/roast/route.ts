@@ -1,121 +1,159 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
+import { getEmbedding, getQueryEmbedding } from "@/lib/embed";
 
-async function callGroq(prompt: string): Promise<string> {
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
-    },
-    body: JSON.stringify({
-      model: "llama-3.1-70b-versatile",
-      messages: [{ role: "user", content: prompt }],
-      max_tokens: 512,
-    }),
-  });
+const GROQ_MODELS = [
+  "llama-3.3-70b-versatile",
+  "llama-3.1-8b-instant",
+  "openai/gpt-oss-20b",
+];
 
-  if (!res.ok) {
-    const err = await res.text();
-    throw Object.assign(new Error(err), { status: res.status });
-  }
-
-  const json = await res.json();
-  return json.choices?.[0]?.message?.content ?? "";
-}
-
-async function callGemini(prompt: string): Promise<string> {
-  const key = process.env.GEMINI_API_KEY;
-  const models = ["gemini-2.0-flash", "gemini-1.5-flash", "gemini-3.8-flash"];
-
-  for (const model of models) {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1/models/${model}:generateContent?key=${key}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { maxOutputTokens: 512 },
-        }),
-      }
-    );
+async function callGroq(prompt: string): Promise<{ roast: string; model: string; usage: { prompt_tokens: number; completion_tokens: number } }> {
+  let lastErr = "";
+  for (const model of GROQ_MODELS) {
+    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: "user", content: prompt }],
+        max_tokens: 700,
+        response_format: { type: "json_object" },
+      }),
+    });
 
     if (res.ok) {
       const json = await res.json();
-      return json.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+      return {
+        roast: json.choices[0].message.content,
+        model,
+        usage: json.usage ?? { prompt_tokens: 0, completion_tokens: 0 },
+      };
     }
-
-    const status = res.status;
-    if (status !== 503 && status !== 404) break;
-    console.warn(`Gemini ${model} failed with ${status}, trying next...`);
+    lastErr = await res.text();
+    if (res.status === 401) break;
   }
+  throw new Error(lastErr);
+}
 
-  throw new Error("All Gemini models failed");
+async function logRequest(data: {
+  source: string; model: string; latency_ms: number;
+  prompt_tokens: number; completion_tokens: number;
+  category: string; success: boolean; error?: string;
+}) {
+  await supabase.from("logs").insert(data).then(() => {});
 }
 
 export async function POST(req: NextRequest) {
   const { code, category } = await req.json();
+  const start = Date.now();
 
+  // RAG: try vector search first, fall back to trgm
   let fewShotBlock = "";
   try {
-    const { data: examples } = await supabase.rpc("match_roasts_trgm", {
-      query_code: code,
-      match_category: category,
-      match_count: 3,
-    });
-    if (examples && examples.length > 0) {
-      fewShotBlock =
-        `\nHere are some previous roasts you made in this category — match this tone and style:\n` +
-        examples
-          .map(
-            (ex: { code: string; roast: string }, i: number) =>
-              `--- Example ${i + 1} ---\nCode:\n\`\`\`\n${ex.code.slice(0, 300)}\n\`\`\`\nRoast: ${ex.roast}\n`
-          )
-          .join("\n");
+    const queryEmbed = await getQueryEmbedding(code);
+    if (queryEmbed) {
+      const { data: examples } = await supabase.rpc("match_roasts_vector", {
+        query_embedding: `[${queryEmbed.join(",")}]`,
+        match_category: category,
+        match_count: 3,
+      });
+      if (examples && examples.length > 0) {
+        fewShotBlock = buildFewShot(examples);
+      }
+    }
+
+    // Fall back to trgm if no vector results
+    if (!fewShotBlock) {
+      const { data: examples } = await supabase.rpc("match_roasts_trgm", {
+        query_code: code,
+        match_category: category,
+        match_count: 3,
+      });
+      if (examples && examples.length > 0) {
+        fewShotBlock = buildFewShot(examples);
+      }
     }
   } catch (e) {
     console.warn("RAG lookup skipped:", (e as Error).message);
   }
 
-  const prompt = `You are a savage senior developer who has seen too much bad code. You roast brutally but fast — no essays, no headers, no bullet points.
-
-Keep it short and punchy. Structure it like this:
-1. A 2-3 line roast that's actually funny and specific to the code's problems
-2. The fix — show the better code with one line explaining why it's better
-3. Verdict — one line rating like "Junior Disaster / Mid Tier / Actually Decent"
+  const prompt = `You are a savage senior developer who roasts bad code. Respond ONLY with valid JSON matching this exact schema:
+{
+  "roast": "2-3 line savage roast specific to the code problems",
+  "severity": <integer 1-10, where 1=perfect, 10=disaster>,
+  "issues": ["issue 1", "issue 2", "issue 3"],
+  "fix_code": "the corrected code snippet",
+  "verdict": "one of: Junior Disaster | Needs Work | Mid Tier | Decent | Actually Good"
+}
 ${fewShotBlock}
 Category: ${category}
 Code:
 \`\`\`
-${code}
+${code.slice(0, 2000)}
 \`\`\`
+Return only the JSON object, no markdown, no extra text.`;
 
-Be mean, be funny, be brief. No markdown headers. No bullet points. Just the roast, the fix, the verdict.`;
-
-  let roast: string;
+  let result: Awaited<ReturnType<typeof callGroq>>;
   try {
-    // Groq is fast (< 2s) and free — use it first
-    roast = await callGroq(prompt);
-    console.log("Roasted with Groq");
+    result = await callGroq(prompt);
   } catch (e) {
-    const groqErr = e instanceof Error ? e.message : String(e);
-    console.warn("Groq failed:", groqErr);
-    try {
-      roast = await callGemini(prompt);
-      console.log("Roasted with Gemini");
-    } catch (e2) {
-      const geminiErr = e2 instanceof Error ? e2.message : String(e2);
-      return NextResponse.json({ roast: `Groq: ${groqErr} | Gemini: ${geminiErr}` }, { status: 500 });
-    }
+    const msg = e instanceof Error ? e.message : "unknown";
+    await logRequest({ source: "roast", model: "unknown", latency_ms: Date.now() - start, prompt_tokens: 0, completion_tokens: 0, category, success: false, error: msg });
+    return NextResponse.json({ error: msg }, { status: 500 });
   }
 
-  const { data, error } = await supabase
-    .from("roasts")
-    .insert({ code, category, roast })
-    .select()
-    .single();
+  const latency = Date.now() - start;
 
-  if (error) console.error("Supabase error:", error);
-  return NextResponse.json({ roast, id: data?.id });
+  // Parse structured output
+  let parsed: { roast: string; severity: number; issues: string[]; fix_code: string; verdict: string };
+  try {
+    parsed = JSON.parse(result.roast);
+  } catch {
+    parsed = { roast: result.roast, severity: 5, issues: [], fix_code: "", verdict: "Unknown" };
+  }
+
+  // Generate embedding for storage (async, don't block response)
+  const embedPromise = getEmbedding(code);
+
+  // Store roast
+  const { data: row } = await supabase.from("roasts").insert({
+    code,
+    category,
+    roast: parsed.roast,
+    severity: parsed.severity,
+    issues: parsed.issues,
+    fix_code: parsed.fix_code,
+    verdict: parsed.verdict,
+  }).select().single();
+
+  // Store embedding after insert
+  embedPromise.then(async (embedding) => {
+    if (embedding && row?.id) {
+      await supabase.from("roasts").update({ embedding: `[${embedding.join(",")}]` }).eq("id", row.id);
+    }
+  });
+
+  // Log the request
+  await logRequest({
+    source: "roast",
+    model: result.model,
+    latency_ms: latency,
+    prompt_tokens: result.usage.prompt_tokens,
+    completion_tokens: result.usage.completion_tokens,
+    category,
+    success: true,
+  });
+
+  return NextResponse.json({ ...parsed, id: row?.id });
+}
+
+function buildFewShot(examples: { code: string; roast: string }[]) {
+  return `\nHere are previous roasts for style reference:\n` +
+    examples.map((ex, i) =>
+      `--- Example ${i + 1} ---\nCode: \`\`\`${ex.code.slice(0, 200)}\`\`\`\nRoast: ${ex.roast}\n`
+    ).join("\n");
 }
